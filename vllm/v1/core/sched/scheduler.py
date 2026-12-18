@@ -131,6 +131,8 @@ class Scheduler(SchedulerInterface):
         self.policy_trace = PolicyTrace(self.policy_cfg.log_dir, self.policy_cfg.run_tag)
         self._policy_n_voluntary = 0
         self._policy_last_boost = time.monotonic()
+        # Paused requests that still hold their KV blocks (retain mode).
+        self._policy_retained: set[Request] = set()
         # Priority queues for requests.
         self.waiting = self.policy_engine.new_queue()
         self.running: list[Request] = []
@@ -274,6 +276,11 @@ class Scheduler(SchedulerInterface):
                     num_new_tokens,
                     num_lookahead_tokens=self.num_lookahead_tokens)
                 if new_blocks is None:
+                    # KV held by voluntarily paused (retained)
+                    # requests is reclaimed before any running request is
+                    # preempted.
+                    if self._policy_drop_one_retained(exclude=request):
+                        continue
                     # The request cannot be scheduled.
                     # Preempt the lowest-priority request.
                     if self.policy == SchedulingPolicy.PRIORITY:
@@ -284,8 +291,23 @@ class Scheduler(SchedulerInterface):
                         self.running.remove(preempted_req)
                         if preempted_req in scheduled_running_reqs:
                             scheduled_running_reqs.remove(preempted_req)
-                    else:
+                    elif self.policy_cfg.victim == "lifo":
                         preempted_req = self.running.pop()
+                    else:
+                        # Largest-KV-first / least-service.
+                        preempted_req = self._policy_pick_victim(self.running)
+                        pos = self.running.index(preempted_req)
+                        self.running.pop(pos)
+                        if pos < req_index:
+                            req_index -= 1
+                        if preempted_req in scheduled_running_reqs:
+                            # Give back what it got earlier in this step.
+                            rid = preempted_req.request_id
+                            scheduled_running_reqs.remove(preempted_req)
+                            token_budget += num_scheduled_tokens.pop(rid)
+                            req_to_new_blocks.pop(rid, None)
+                            scheduled_spec_decode_tokens.pop(rid, None)
+                            scheduled_encoder_inputs.pop(rid, None)
 
                     self.kv_cache_manager.free(preempted_req)
                     self.encoder_cache_manager.free(preempted_req)
@@ -311,6 +333,10 @@ class Scheduler(SchedulerInterface):
                     can_schedule = True
                     break
             if not can_schedule:
+                if self.policy_cfg.victim != "lifo":
+                    # The request itself was the victim and has left
+                    # `running`; later requests may still fit.
+                    continue
                 break
             assert new_blocks is not None
 
@@ -504,6 +530,12 @@ class Scheduler(SchedulerInterface):
                     delay_cache_blocks=load_kv_async,
                     num_encoder_tokens=num_encoder_tokens,
                 )
+                if (new_blocks is None
+                        and self._policy_drop_one_retained(exclude=request)):
+                    # Retained KV was reclaimed for this
+                    # request. Its prefix-cache lookup is stale, so retry
+                    # from the top of the loop.
+                    continue
 
                 if new_blocks is None:
                     # The request cannot be scheduled.
@@ -552,6 +584,7 @@ class Scheduler(SchedulerInterface):
                 request.status = RequestStatus.RUNNING
                 request.num_computed_tokens = num_computed_tokens
                 self.policy_trace.on_admit(request, num_computed_tokens)
+                self._policy_retained.discard(request)
                 # Count the number of prefix cached tokens.
                 if request.num_cached_tokens < 0:
                     request.num_cached_tokens = num_computed_tokens
@@ -1249,6 +1282,7 @@ class Scheduler(SchedulerInterface):
     # Scheduling-policy hooks
     # ------------------------------------------------------------------
     def sched_on_finish(self, request: Request) -> None:
+        self._policy_retained.discard(request)
         self.policy_trace.on_finish(request)
         if (self.policy_cfg.policy == "ema_sjf" and request.status
                 in (RequestStatus.FINISHED_STOPPED,
@@ -1264,6 +1298,35 @@ class Scheduler(SchedulerInterface):
                 and request.num_output_placeholders == 0
                 and not request.spec_token_ids)
 
+    def _policy_victim_key(self, r: Request):
+        if self.policy_cfg.victim == "largest_kv":
+            # KV held ~ computed tokens; ties: latest arrival.
+            return (r.num_computed_tokens, r.arrival_time)
+        if self.policy_cfg.victim == "least_service":
+            # Least attained service (decode tokens), then least computed.
+            return (-r.num_output_tokens, -r.num_computed_tokens,
+                    r.arrival_time)
+        return (r.arrival_time, )
+
+    def _policy_pick_victim(self, pool: list[Request]) -> Request:
+        return max(pool, key=self._policy_victim_key)
+
+    def _policy_drop_one_retained(self, exclude: Request) -> bool:
+        """Free the KV of one paused-with-KV request (it will recompute)."""
+        pool = [r for r in self._policy_retained if r is not exclude]
+        if not pool:
+            return False
+        victim = (max(pool, key=lambda r: r.sched_paused_at)
+                  if self.policy_cfg.victim == "lifo" else
+                  self._policy_pick_victim(pool))
+        self._policy_retained.discard(victim)
+        computed = victim.num_computed_tokens
+        self.kv_cache_manager.free(victim)
+        self.encoder_cache_manager.free(victim)
+        victim.num_computed_tokens = 0
+        self.policy_trace.on_retain_dropped(victim, computed)
+        return True
+
     def _policy_pause(self, request: Request) -> None:
         """Voluntarily preempt a running request (policy decision)."""
         self.running.remove(request)
@@ -1274,6 +1337,9 @@ class Scheduler(SchedulerInterface):
             self.encoder_cache_manager.free(request)
             request.num_computed_tokens = 0
         request.sched_retained = retain
+        request.sched_paused_at = time.monotonic()
+        if retain:
+            self._policy_retained.add(request)
         request.status = RequestStatus.PREEMPTED
         if self.log_stats:
             request.record_event(EngineCoreEventType.PREEMPTED)

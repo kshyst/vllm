@@ -48,6 +48,7 @@ class SimResult:
     steps: int = 0
     order_admitted: list[str] = field(default_factory=list)
     preempted: list[str] = field(default_factory=list)
+    total_scheduled: int = 0
 
 
 def make_request(job: Job, salt: int = 0) -> Request:
@@ -85,6 +86,7 @@ def run(jobs: list[Job], max_steps: int = 10000, **sched_kwargs):
             res.order_admitted.append(r.req_id)
         res.preempted.extend(getattr(out, "sched_preempted_ids", []))
         ids = list(out.num_scheduled_tokens.keys())
+        res.total_scheduled += sum(out.num_scheduled_tokens.values())
         sampled = []
         for rid in ids:
             r = reqs[rid]

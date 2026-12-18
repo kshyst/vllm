@@ -118,6 +118,8 @@ class Request:
         self.sched_slice_tokens = 0  # decode tokens since last dispatch
         self.sched_expired = False  # used up its quantum, may be rotated out
         self.sched_retained = False  # paused with KV blocks kept
+        self.sched_paused_at = 0.0  # monotonic time of last voluntary pause
+        self.sched_n_retain_dropped = 0  # retained KV reclaimed under pressure
         self.sched_n_preempt_forced = 0
         self.sched_n_preempt_voluntary = 0
         self.sched_prev_computed = 0  # computed tokens lost at last preempt

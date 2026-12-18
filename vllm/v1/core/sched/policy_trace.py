@@ -70,9 +70,20 @@ class PolicyTrace:
                 req.sched_recomputed_tokens += max(lost - cache_hit_tokens, 0)
                 req.sched_resume_hit_tokens += min(cache_hit_tokens, lost)
                 req.sched_prev_computed = 0
+        req.sched_retained = False
         if req.sched_first_sched is None:
             req.sched_first_sched = now
         req.sched_state_since = now
+
+    def on_retain_dropped(self, req: Request, computed_before: int) -> None:
+        """A retained (paused with KV) request lost its KV under pressure."""
+        now = self.now()
+        since = req.sched_state_since if req.sched_state_since else now
+        req.sched_paused_s += now - since
+        req.sched_state_since = now
+        req.sched_retained = False
+        req.sched_n_retain_dropped += 1
+        req.sched_prev_computed = max(req.sched_prev_computed, computed_before)
 
     def on_preempt(self, req: Request, forced: bool, retained: bool,
                    computed_before: int) -> None:
@@ -116,6 +127,7 @@ class PolicyTrace:
             "stalled_s": req.sched_stalled_s,
             "n_preempt_forced": req.sched_n_preempt_forced,
             "n_preempt_voluntary": req.sched_n_preempt_voluntary,
+            "n_retain_dropped": req.sched_n_retain_dropped,
             "recomputed_tokens": req.sched_recomputed_tokens,
             "resume_prefix_hit_tokens": req.sched_resume_hit_tokens,
             "prefix_cached_tokens": max(req.num_cached_tokens, 0),
