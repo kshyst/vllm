@@ -31,6 +31,8 @@ LABEL = {"fcfs": "FCFS", "sjf": "SJF (oracle)", "srpt": "SRPT (oracle)",
          "sjmlfq": "Skip-join MLFQ"}
 VICTIM_COLOR = {"lifo": SLOTS[0], "largest_kv": SLOTS[1],
                 "least_service": SLOTS[2]}
+# traceA_300 sends 300 requests over 146.8 s at time scale 1.
+TRACE_RATE = 300 / 146.793
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"
 
 plt.rcParams.update({
@@ -38,7 +40,7 @@ plt.rcParams.update({
     "xtick.color": TEXT2, "ytick.color": TEXT2, "axes.grid": True,
     "grid.color": GRID, "grid.linewidth": 0.6, "axes.spines.top": False,
     "axes.spines.right": False, "lines.linewidth": 2, "lines.markersize": 6,
-    "legend.frameon": False, "figure.dpi": 100, "savefig.dpi": 200,
+    "axes.axisbelow": True, "legend.frameon": False, "figure.dpi": 100, "savefig.dpi": 200,
     "savefig.bbox": "tight"})
 
 
@@ -65,12 +67,12 @@ def fig_trace(agg, out):
     for ax, (m, title) in zip(axes, metrics):
         for p in policies_present(d):
             s = d[d.policy == p].sort_values("time_scale", ascending=False)
-            x = 1.0 / s.time_scale
+            x = TRACE_RATE / s.time_scale
             ax.errorbar(x, s[m], yerr=s.get(m + "_std"), label=LABEL[p],
                         color=POLICY_COLOR[p], marker=POLICY_MARK[p],
                         capsize=2)
         ax.set_title(title, color=TEXT, fontsize=9, loc="left")
-        ax.set_xlabel("offered load (x trace rate)")
+        ax.set_xlabel("offered load (req/s)")
     axes[0].legend(loc="upper left", fontsize=8)
     save(fig, out, "fig_trace_vs_load")
 
@@ -214,7 +216,8 @@ def fig_cdf(root, out, scale):
     ax.set_xlabel("TTFT (s)")
     ax.set_ylabel("fraction of requests")
     ax.legend(fontsize=8)
-    ax.set_title(f"TTFT CDF, trace at {1 / scale:g}x load", color=TEXT,
+    ax.set_title(f"TTFT CDF, trace at {TRACE_RATE / scale:.2f} req/s",
+                 color=TEXT,
                  fontsize=9, loc="left")
     save(fig, out, f"fig_ttft_cdf_s{scale:g}")
 
@@ -224,7 +227,7 @@ def main():
     ap.add_argument("--root", default="runs/results")
     ap.add_argument("--analysis", default="runs/analysis")
     ap.add_argument("--cdf-scales", nargs="+", type=float,
-                    default=[2.0, 1.0, 0.5])
+                    default=[3.0, 2.0, 1.5])
     a = ap.parse_args()
     out = os.path.join(a.analysis, "figures")
     os.makedirs(out, exist_ok=True)
