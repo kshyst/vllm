@@ -130,6 +130,7 @@ class Scheduler(SchedulerInterface):
         logger.info("policy-extended scheduler config: %s", self.policy_cfg)
         self.policy_trace = PolicyTrace(self.policy_cfg.log_dir, self.policy_cfg.run_tag)
         self._policy_n_voluntary = 0
+        self._policy_last_boost = time.monotonic()
         # Priority queues for requests.
         self.waiting = self.policy_engine.new_queue()
         self.running: list[Request] = []
@@ -955,6 +956,7 @@ class Scheduler(SchedulerInterface):
             # Check for stop and update request status.
             if new_token_ids:
                 self.policy_trace.on_tokens(request)
+                request.sched_slice_tokens += len(new_token_ids)
                 new_token_ids, stopped = self._update_request_with_output(
                     request, new_token_ids)
 
@@ -1280,6 +1282,7 @@ class Scheduler(SchedulerInterface):
                                  retained=retain,
                                  computed_before=computed)
         request.sched_slice_tokens = 0
+        request.sched_expired = False
         self.waiting.add_request(request)
         self._policy_n_voluntary += 1
 
@@ -1294,6 +1297,46 @@ class Scheduler(SchedulerInterface):
     def _policy_before_schedule(self) -> None:
         if self.policy_cfg.policy == "srpt":
             self._policy_srpt_preempt()
+        elif self.policy_cfg.is_slice_policy:
+            self._policy_slice_preempt()
+
+    def _policy_slice_preempt(self) -> None:
+        """RR (one level) and MLFQ: quantum expiry, demotion, rotation."""
+        mlfq = self.policy_cfg.is_mlfq
+        bottom = self.policy_cfg.mlfq_levels - 1 if mlfq else 0
+        if mlfq and self.policy_cfg.mlfq_boost_s > 0:
+            now = time.monotonic()
+            if now - self._policy_last_boost >= self.policy_cfg.mlfq_boost_s:
+                self._policy_last_boost = now
+                self.waiting.boost_all()
+                for r in self.running:
+                    r.sched_level = 0
+        # 1. Quantum expiry: the request used its slice at its level.
+        for r in self.running:
+            if r.sched_slice_tokens >= self.policy_cfg.level_quantum(r.sched_level):
+                r.sched_slice_tokens = 0
+                r.sched_expired = True
+                if mlfq and r.sched_level < bottom:
+                    r.sched_level += 1
+        # 2. Rotate: only when someone waiting cannot get in.
+        for _ in range(len(self.waiting)):
+            if not self.waiting:
+                return
+            head = self.waiting.peek_request()
+            if not self._policy_waiting_blocked(head):
+                return
+            head_level = head.sched_level if mlfq else 0
+            candidates = [
+                r for r in self.running if self._policy_can_pause(r) and (
+                    r.sched_level > head_level or
+                    (r.sched_level == head_level and r.sched_expired))
+            ]
+            if not candidates:
+                return
+            victim = max(candidates,
+                         key=lambda r: (r.sched_level, r.sched_expired,
+                                        r.arrival_time))
+            self._policy_pause(victim)
 
     def _policy_srpt_preempt(self) -> None:
         key = self.policy_engine.remaining_key

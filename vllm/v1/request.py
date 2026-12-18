@@ -116,6 +116,7 @@ class Request:
         self.sched_level = 0  # MLFQ level (0 = highest priority)
         self.sched_queue_key = 0.0  # key used by keyed waiting queues
         self.sched_slice_tokens = 0  # decode tokens since last dispatch
+        self.sched_expired = False  # used up its quantum, may be rotated out
         self.sched_retained = False  # paused with KV blocks kept
         self.sched_n_preempt_forced = 0
         self.sched_n_preempt_voluntary = 0
