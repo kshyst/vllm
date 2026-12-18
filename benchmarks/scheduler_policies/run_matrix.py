@@ -36,9 +36,10 @@ STRESS = ["convoy", "thrash", "starve"]
 def plan(exp: str, a) -> list[dict]:
     runs = []
 
-    def add(workload, label, env, scale=1.0, extra=()):
+    def add(workload, label, env, scale=1.0, extra=(), client="replay"):
         runs.append({"workload": workload, "label": label, "env": env,
-                     "scale": scale, "extra": list(extra)})
+                     "scale": scale, "extra": list(extra),
+                     "client": client})
 
     trace = f"{WL}/{a.trace}.jsonl"
     if exp == "calibrate":
@@ -48,9 +49,9 @@ def plan(exp: str, a) -> list[dict]:
         for pol in a.policies:
             env = {"VLLM_SCHED_POLICY": pol, "VLLM_SCHED_QUANTUM": str(a.quantum)}
             for s in a.rate_scales:
-                add(trace, pol, env, s)
+                add(trace, pol, env, s, client=a.policies_client)
             for w in a.stress:
-                add(f"{WL}/{w}.jsonl", pol, env)
+                add(f"{WL}/{w}.jsonl", pol, env, client=a.policies_client)
     elif exp == "preempt":
         for pol, mode, vic in itertools.product(["rr", "mlfq"],
                                                 ["recompute", "retain"],
@@ -104,6 +105,9 @@ def main():
     ap.add_argument("--quanta", nargs="+", type=int,
                     default=[8, 16, 32, 64, 128, 256])
     ap.add_argument("--quantum-workloads", nargs="+", default=["thrash"])
+    ap.add_argument("--policies-client", choices=["guidellm", "replay"],
+                    default="guidellm",
+                    help="load generator for the policies experiment")
     ap.add_argument("--dry-run", action="store_true")
     for k, v in SERVER_DEFAULTS.items():
         ap.add_argument("--" + k.replace("_", "-"), type=type(v), default=v)
@@ -138,7 +142,8 @@ def main():
         env = dict(r["env"], VLLM_SCHED_RUN_TAG=r["label"])
         try:
             run(out, r["workload"], env, srv,
-                ["--time-scale", str(r["scale"])] + r["extra"])
+                ["--time-scale", str(r["scale"])] + r["extra"],
+                client=r["client"])
         except Exception as e:  # noqa: BLE001
             print(f"  FAILED: {e!r}", flush=True)
             continue

@@ -68,7 +68,8 @@ def git_commit() -> str:
 
 
 def run(out: str, workload: str, env_over: dict[str, str], srv: dict,
-        replay_args: list[str], python: str = sys.executable) -> dict:
+        replay_args: list[str], python: str = sys.executable,
+        client: str = "replay") -> dict:
     os.makedirs(out, exist_ok=True)
     env = dict(os.environ)
     env.update(env_over)
@@ -84,14 +85,17 @@ def run(out: str, workload: str, env_over: dict[str, str], srv: dict,
     meta = {"cmd": cmd, "policy_env": {k: v for k, v in env.items()
                                    if k.startswith("VLLM_SCHED_")},
             "workload": workload, "replay_args": replay_args,
+            "client": client,
             "commit": git_commit(), "start": time.time()}
     log = open(os.path.join(out, "server.log"), "w")
     proc = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT,
                             start_new_session=True)
     try:
         wait_ready(srv["port"], proc)
+        script = "guidellm_client.py" if client == "guidellm" else \
+            "replay.py"
         rc = subprocess.call([python, os.path.join(HERE, "workloads",
-                                                   "replay.py"), workload,
+                                                   script), workload,
                               "-o", os.path.join(out, "client"), "--url",
                               f"http://127.0.0.1:{srv['port']}"] +
                              replay_args)
@@ -114,13 +118,16 @@ def main():
     for k, v in SERVER_DEFAULTS.items():
         ap.add_argument("--" + k.replace("_", "-"), type=type(v), default=v)
     ap.add_argument("--time-scale", type=float, default=1.0)
+    ap.add_argument("--client", choices=["replay", "guidellm"],
+                    default="replay")
     ap.add_argument("--replay-arg", action="append", default=[],
                     help="extra replay.py argument (repeatable)")
     a = ap.parse_args()
     env = dict(e.split("=", 1) for e in a.env)
     srv = {k: getattr(a, k) for k in SERVER_DEFAULTS}
     run(a.out, a.workload, env, srv,
-        ["--time-scale", str(a.time_scale)] + a.replay_arg)
+        ["--time-scale", str(a.time_scale)] + a.replay_arg,
+        client=a.client)
 
 
 if __name__ == "__main__":
