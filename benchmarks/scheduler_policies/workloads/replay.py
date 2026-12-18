@@ -65,7 +65,7 @@ def stats(xs):
             "max": max(xs), "n": len(xs)}
 
 
-async def one(session, url, model, row, t0, oracle, timeout):
+async def one(session, url, model, row, t0, oracle, timeout, save_text):
     delay = t0 + row["t"] - time.perf_counter()
     if delay > 0:
         await asyncio.sleep(delay)
@@ -81,6 +81,7 @@ async def one(session, url, model, row, t0, oracle, timeout):
     start = time.perf_counter()
     rec["send_t"] = start - t0
     times = []
+    texts = []
     usage = None
     try:
         async with session.post(url, json=body,
@@ -104,6 +105,8 @@ async def one(session, url, model, row, t0, oracle, timeout):
                         msg = json.loads(data)
                         if msg.get("usage"):
                             usage = msg["usage"]
+                        if msg.get("choices"):
+                            texts.append(msg["choices"][0].get("text") or "")
                         if msg.get("choices") and msg["choices"][0].get(
                                 "text") is not None and (
                                     msg["choices"][0]["text"] or
@@ -122,6 +125,8 @@ async def one(session, url, model, row, t0, oracle, timeout):
     rec["itl"] = [round(x, 5) for x in itl]
     n_out = usage["completion_tokens"] if usage else len(times)
     rec["completion_tokens"] = n_out
+    if save_text:
+        rec["text"] = "".join(texts)
     rec["tpot"] = ((rec["e2e"] - rec["ttft"]) / (n_out - 1)
                    if rec["ttft"] is not None and n_out > 1 else None)
     return rec
@@ -139,7 +144,8 @@ async def main_async(a):
         t0 = time.perf_counter()
         wall0 = time.time()
         recs = await asyncio.gather(*[
-            one(session, url, a.model, r, t0, not a.no_oracle, a.timeout)
+            one(session, url, a.model, r, t0, not a.no_oracle, a.timeout,
+                a.save_text)
             for r in rows
         ])
         dur = time.perf_counter() - t0
@@ -186,6 +192,8 @@ def main():
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--timeout", type=float, default=1800)
     ap.add_argument("--no-oracle", action="store_true")
+    ap.add_argument("--save-text", action="store_true",
+                    help="store generated text (for correctness checks)")
     asyncio.run(main_async(ap.parse_args()))
 
 

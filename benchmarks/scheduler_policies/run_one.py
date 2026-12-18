@@ -114,10 +114,13 @@ def main():
     for k, v in SERVER_DEFAULTS.items():
         ap.add_argument("--" + k.replace("_", "-"), type=type(v), default=v)
     ap.add_argument("--time-scale", type=float, default=1.0)
+    ap.add_argument("--replay-arg", action="append", default=[],
+                    help="extra replay.py argument (repeatable)")
     a = ap.parse_args()
     env = dict(e.split("=", 1) for e in a.env)
     srv = {k: getattr(a, k) for k in SERVER_DEFAULTS}
-    run(a.out, a.workload, env, srv, ["--time-scale", str(a.time_scale)])
+    run(a.out, a.workload, env, srv,
+        ["--time-scale", str(a.time_scale)] + a.replay_arg)
 
 
 if __name__ == "__main__":
