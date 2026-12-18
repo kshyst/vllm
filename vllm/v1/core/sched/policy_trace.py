@@ -132,6 +132,7 @@ class PolicyTrace:
             "resume_prefix_hit_tokens": req.sched_resume_hit_tokens,
             "prefix_cached_tokens": max(req.num_cached_tokens, 0),
             "mlfq_level": req.sched_level,
+            "mlfq_join_level": req.sched_join_level,
         }
         self._req_f.write(json.dumps(rec) + "\n")
 

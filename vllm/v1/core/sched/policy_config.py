@@ -13,6 +13,8 @@ built. With nothing set the scheduler behaves exactly like stock vLLM
     VLLM_SCHED_EMA_INIT      initial EMA estimate (tokens)
     VLLM_SCHED_SRPT_MARGIN   SRPT preempts only if the waiting job is shorter
                           by this fraction (hysteresis against ping-pong)
+    VLLM_SCHED_SJ_PREFILL_RATIO  skip-join MLFQ: prompt tokens that cost as
+                          much as one decode token of quantum (default 32)
     VLLM_SCHED_PREEMPT_MODE  recompute | retain   (voluntary pauses)
     VLLM_SCHED_VICTIM        lifo | largest_kv | least_service
     VLLM_SCHED_LOG_DIR       directory for JSONL logs (unset = no logging)
@@ -62,6 +64,7 @@ class PolicyConfig:
     ema_alpha: float = 0.5
     ema_init: float = 128.0
     srpt_margin: float = 0.1
+    sj_prefill_ratio: float = 32.0
     preempt_mode: str = "recompute"
     victim: str = "lifo"
     log_dir: str | None = None
@@ -77,6 +80,7 @@ class PolicyConfig:
             ema_alpha=_float("VLLM_SCHED_EMA_ALPHA", 0.5),
             ema_init=_float("VLLM_SCHED_EMA_INIT", 128.0),
             srpt_margin=_float("VLLM_SCHED_SRPT_MARGIN", 0.1),
+            sj_prefill_ratio=_float("VLLM_SCHED_SJ_PREFILL_RATIO", 32.0),
             preempt_mode=_choice("VLLM_SCHED_PREEMPT_MODE", "recompute",
                                  PREEMPT_MODES),
             victim=_choice("VLLM_SCHED_VICTIM", "lifo", VICTIMS),
@@ -103,6 +107,17 @@ class PolicyConfig:
     @property
     def is_mlfq(self) -> bool:
         return self.policy in MLFQ_POLICIES
+
+    def skip_join_level(self, prompt_len: int) -> int:
+        """FastServe skip-join: the first level whose quantum covers the
+        request's first iteration (prefill), measured in decode-token
+        equivalents (prompt_len / sj_prefill_ratio)."""
+        cost = prompt_len / self.sj_prefill_ratio
+        level = 0
+        while level < self.mlfq_levels - 1 and \
+                self.level_quantum(level) < cost:
+            level += 1
+        return level
 
     def level_quantum(self, level: int) -> int:
         """Quantum (decode tokens) at an MLFQ level; RR uses level 0."""

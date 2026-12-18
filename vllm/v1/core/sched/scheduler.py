@@ -1166,6 +1166,11 @@ class Scheduler(SchedulerInterface):
 
     def add_request(self, request: Request) -> None:
         self.policy_trace.on_add(request)
+        if self.policy_cfg.policy == "sjmlfq":
+            # FastServe skip-join: long prompts start at a lower level.
+            request.sched_level = self.policy_cfg.skip_join_level(
+                request.num_prompt_tokens)
+        request.sched_join_level = request.sched_level
         self.waiting.add_request(request)
         self.requests[request.request_id] = request
         if self.log_stats:
