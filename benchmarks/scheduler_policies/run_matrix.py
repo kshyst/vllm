@@ -59,7 +59,7 @@ def plan(exp: str, a) -> list[dict]:
                                                  "least_service"]):
             env = {"VLLM_SCHED_POLICY": pol, "VLLM_SCHED_QUANTUM": str(a.quantum),
                    "VLLM_SCHED_PREEMPT_MODE": mode, "VLLM_SCHED_VICTIM": vic}
-            for w in a.stress:
+            for w in a.preempt_workloads:
                 add(f"{WL}/{w}.jsonl", f"{pol}-{mode}-{vic}", env)
     elif exp == "quantum":
         for pol, mode, q in itertools.product(["rr", "mlfq"],
@@ -89,12 +89,17 @@ def main():
                                  formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("experiments", nargs="+")
     ap.add_argument("--root", default="runs/results")
-    ap.add_argument("--reps", type=int, default=3)
-    ap.add_argument("--trace", default="traceA_300")
+    ap.add_argument("--reps", type=int, default=1)
+    ap.add_argument("--trace", default="mooncake_100",
+                    help="trace workload; mooncake_100 = first 100 Mooncake "
+                    "requests, prompts x1/4, timed at FCFS capacity "
+                    "(0.82 req/s, calibrated 2026-12-18)")
+    ap.add_argument("--preempt-workloads", nargs="+",
+                    default=["thrash", "starve"])
     ap.add_argument("--policies", nargs="+", default=POLICIES)
     ap.add_argument("--stress", nargs="+", default=STRESS)
     ap.add_argument("--rate-scales", nargs="+", type=float,
-                    default=[3.0, 2.0, 1.5],
+                    default=[2.22, 1.47, 1.10],
                     help="time scales for low / mid / near-saturation "
                     "(calibrated 2026-12-18: FCFS capacity ~1.5 req/s on "
                     "traceA_300 = 2.04 req/s at scale 1, so 3/2/1.5 give "

@@ -8,7 +8,12 @@ Prompts are made from block ids so requests that share a block id share a
 prefix (Qwen traces keep their real prefix sharing; synthetic workloads use
 unique blocks).
 
-  trace   slice of a Qwen Bailian trace (default traceA), rescaled to a rate
+  trace     slice of a Qwen Bailian trace (default traceA), rescaled to a rate
+  mooncake  slice of the Mooncake FAST'25 trace; prompt lengths are scaled by
+            --in-scale (default 1/4, Mooncake prompts are 6k+ tokens and the
+            server's max-model-len is 4096) and then clipped; each 512-token
+            hash block becomes 512*in_scale/16 sub-blocks so prefix sharing
+            is kept
   convoy  a few very long jobs, then a burst of short ones
   thrash  many concurrent long decodes that outgrow the KV cache
   starve  steady stream of short jobs alongside long jobs under small KV
@@ -71,6 +76,29 @@ def make_trace(a):
     return out
 
 
+def make_mooncake(a):
+    rows = []
+    with open(a.mooncake) as f:
+        for line in f:
+            rows.append(json.loads(line))
+            if len(rows) >= a.skip + a.n:
+                break
+    rows = rows[a.skip:a.skip + a.n]
+    t0 = rows[0]["timestamp"] / 1000.0
+    span = max(rows[-1]["timestamp"] / 1000.0 - t0, 1e-6)
+    scale = (len(rows) / a.rate) / span if a.rate else 1.0
+    sub = max(int(512 * a.in_scale) // BLOCK, 1)
+    out = []
+    for i, r in enumerate(rows):
+        p = max(BLOCK, min(int(r["input_length"] * a.in_scale), a.max_prompt))
+        o = max(1, min(r["output_length"], a.max_output))
+        blocks = [h * 64 + k for h in r["hash_ids"] for k in range(sub)]
+        blocks = blocks[:(p + BLOCK - 1) // BLOCK]
+        out.append(req(i, (r["timestamp"] / 1000.0 - t0) * scale, p, o,
+                       "trace", blocks))
+    return out
+
+
 def make_convoy(a, rng):
     out = [req(i, 0.05 * i, a.long_prompt, a.long_output, "long")
            for i in range(a.n_long)]
@@ -97,12 +125,16 @@ def make_starve(a, rng):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("kind", choices=["trace", "convoy", "thrash", "starve"])
+    ap.add_argument("kind", choices=["trace", "mooncake", "convoy", "thrash",
+                                     "starve"])
     ap.add_argument("-o", "--out", required=True)
     ap.add_argument("--seed", type=int, default=0)
     # trace
     ap.add_argument("--trace", default="Dependencies/traces/qwen/"
                     "qwen_traceA_blksz_16.jsonl")
+    ap.add_argument("--mooncake", default="Dependencies/traces/mooncake/"
+                    "mooncake_trace.jsonl")
+    ap.add_argument("--in-scale", type=float, default=0.25)
     ap.add_argument("--n", type=int, default=300)
     ap.add_argument("--skip", type=int, default=0)
     ap.add_argument("--rate", type=float, default=0.0,
@@ -127,6 +159,7 @@ def main():
     a = ap.parse_args()
     rng = random.Random(a.seed)
     rows = {"trace": lambda: make_trace(a),
+            "mooncake": lambda: make_mooncake(a),
             "convoy": lambda: make_convoy(a, rng),
             "thrash": lambda: make_thrash(a, rng),
             "starve": lambda: make_starve(a, rng)}[a.kind]()

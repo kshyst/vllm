@@ -31,8 +31,10 @@ LABEL = {"fcfs": "FCFS", "sjf": "SJF (oracle)", "srpt": "SRPT (oracle)",
          "sjmlfq": "Skip-join MLFQ"}
 VICTIM_COLOR = {"lifo": SLOTS[0], "largest_kv": SLOTS[1],
                 "least_service": SLOTS[2]}
-# traceA_300 sends 300 requests over 146.8 s at time scale 1.
-TRACE_RATE = 300 / 146.793
+STRESS = ["convoy", "thrash", "starve"]
+# The trace workload file is timed at this rate (req/s) at time scale 1
+# (mooncake_100 is generated with --rate 0.82, FCFS capacity).
+TRACE_RATE = float(os.environ.get("SCHED_TRACE_RATE", "0.82"))
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"
 
 plt.rcParams.update({
@@ -56,8 +58,7 @@ def policies_present(df):
 
 
 def fig_trace(agg, out):
-    d = agg[(agg.experiment == "policies") & (agg.time_scale > 0) &
-            agg.workload.str.startswith("trace")]
+    d = agg[(agg.experiment == "policies") & ~agg.workload.isin(STRESS)]
     if d.empty:
         return
     metrics = [("ttft_p99", "TTFT P99 (s)"), ("tpot_mean", "TPOT mean (s)"),
@@ -78,8 +79,7 @@ def fig_trace(agg, out):
 
 
 def fig_stress(agg, out):
-    d = agg[(agg.experiment == "policies") &
-            ~agg.workload.str.startswith("trace")]
+    d = agg[(agg.experiment == "policies") & agg.workload.isin(STRESS)]
     for w in sorted(set(d.workload)):
         s = d[d.workload == w]
         pols = policies_present(s)
@@ -199,7 +199,7 @@ def fig_cdf(root, out, scale):
     fig, ax = plt.subplots(figsize=(5.5, 3.3))
     found = False
     for p in POLICY_ORDER:
-        files = glob.glob(os.path.join(root, "policies", "trace*", p,
+        files = glob.glob(os.path.join(root, "policies", "mooncake*", p,
                                        f"s{scale:g}", "rep*", "client.jsonl"))
         vals = [r["ttft"] for f in files for r in map(json.loads, open(f))
                 if r.get("ttft") is not None]
@@ -227,7 +227,7 @@ def main():
     ap.add_argument("--root", default="runs/results")
     ap.add_argument("--analysis", default="runs/analysis")
     ap.add_argument("--cdf-scales", nargs="+", type=float,
-                    default=[3.0, 2.0, 1.5])
+                    default=[2.22, 1.47, 1.10])
     a = ap.parse_args()
     out = os.path.join(a.analysis, "figures")
     os.makedirs(out, exist_ok=True)
