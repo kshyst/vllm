@@ -218,6 +218,9 @@ class Scheduler(SchedulerInterface):
         self.policy_trace.on_step_begin()
         self._policy_n_voluntary = 0
 
+        # Policy-driven voluntary preemption (SRPT, RR, MLFQ).
+        self._policy_before_schedule()
+
         # First, schedule the RUNNING requests.
         req_index = 0
         while req_index < len(self.running) and token_budget > 0:
@@ -1240,8 +1243,74 @@ class Scheduler(SchedulerInterface):
             num_accepted_tokens=num_accepted_tokens)
         return spec_decoding_stats
 
+    # ------------------------------------------------------------------
+    # Scheduling-policy hooks
+    # ------------------------------------------------------------------
     def sched_on_finish(self, request: Request) -> None:
         self.policy_trace.on_finish(request)
+        if (self.policy_cfg.policy == "ema_sjf" and request.status
+                in (RequestStatus.FINISHED_STOPPED,
+                    RequestStatus.FINISHED_LENGTH_CAPPED)):
+            self.policy_engine.ema.update(request.num_output_tokens)
+            self.waiting.rekey()
+
+    def _policy_can_pause(self, request: Request) -> bool:
+        # Never pause a request that is still prefilling, has outputs in
+        # flight (async scheduling) or has speculative tokens pending.
+        return (request.num_output_tokens > 0
+                and request.num_computed_tokens >= request.num_tokens - 1
+                and request.num_output_placeholders == 0
+                and not request.spec_token_ids)
+
+    def _policy_pause(self, request: Request) -> None:
+        """Voluntarily preempt a running request (policy decision)."""
+        self.running.remove(request)
+        computed = request.num_computed_tokens
+        retain = self.policy_cfg.preempt_mode == "retain"
+        if not retain:
+            self.kv_cache_manager.free(request)
+            self.encoder_cache_manager.free(request)
+            request.num_computed_tokens = 0
+        request.sched_retained = retain
+        request.status = RequestStatus.PREEMPTED
+        if self.log_stats:
+            request.record_event(EngineCoreEventType.PREEMPTED)
+        self.policy_trace.on_preempt(request,
+                                 forced=False,
+                                 retained=retain,
+                                 computed_before=computed)
+        request.sched_slice_tokens = 0
+        self.waiting.add_request(request)
+        self._policy_n_voluntary += 1
+
+    def _policy_waiting_blocked(self, head: Request) -> bool:
+        """Would the best waiting request fail to get in this step?"""
+        if len(self.running) >= self.max_num_running_reqs:
+            return True
+        need = head.num_tokens - head.num_computed_tokens
+        free = self.kv_cache_manager.block_pool.get_num_free_blocks()
+        return need > free * self.block_size
+
+    def _policy_before_schedule(self) -> None:
+        if self.policy_cfg.policy == "srpt":
+            self._policy_srpt_preempt()
+
+    def _policy_srpt_preempt(self) -> None:
+        key = self.policy_engine.remaining_key
+        margin = 1.0 - self.policy_cfg.srpt_margin
+        for _ in range(len(self.waiting)):
+            if not self.waiting:
+                return
+            head = self.waiting.peek_request()
+            if not self._policy_waiting_blocked(head):
+                return
+            candidates = [r for r in self.running if self._policy_can_pause(r)]
+            if not candidates:
+                return
+            victim = max(candidates, key=lambda r: (key(r), r.arrival_time))
+            if not key(head) < key(victim) * margin:
+                return
+            self._policy_pause(victim)
 
     def shutdown(self) -> None:
         self.policy_trace.close()
