@@ -25,6 +25,7 @@ from vllm.v1.core.sched.output import (CachedRequestData, NewRequestData,
                                        SchedulerOutput)
 from vllm.v1.core.sched.policy_config import PolicyConfig
 from vllm.v1.core.sched.policy_engine import PolicyEngine
+from vllm.v1.core.sched.policy_trace import PolicyTrace
 from vllm.v1.core.sched.request_queue import SchedulingPolicy
 from vllm.v1.core.sched.utils import check_stop, remove_all
 from vllm.v1.engine import (EngineCoreEventType, EngineCoreOutput,
@@ -127,6 +128,8 @@ class Scheduler(SchedulerInterface):
                              "fcfs (the default)")
         self.policy_engine = PolicyEngine(self.policy_cfg, self.policy)
         logger.info("policy-extended scheduler config: %s", self.policy_cfg)
+        self.policy_trace = PolicyTrace(self.policy_cfg.log_dir, self.policy_cfg.run_tag)
+        self._policy_n_voluntary = 0
         # Priority queues for requests.
         self.waiting = self.policy_engine.new_queue()
         self.running: list[Request] = []
@@ -210,6 +213,10 @@ class Scheduler(SchedulerInterface):
 
         # For logging.
         scheduled_timestamp = time.monotonic()
+        # Step timing and statistics.
+        sched_t_start = time.perf_counter()
+        self.policy_trace.on_step_begin()
+        self._policy_n_voluntary = 0
 
         # First, schedule the RUNNING requests.
         req_index = 0
@@ -279,6 +286,11 @@ class Scheduler(SchedulerInterface):
                     self.kv_cache_manager.free(preempted_req)
                     self.encoder_cache_manager.free(preempted_req)
                     preempted_req.status = RequestStatus.PREEMPTED
+                    self.policy_trace.on_preempt(
+                        preempted_req,
+                        forced=True,
+                        retained=False,
+                        computed_before=preempted_req.num_computed_tokens)
                     preempted_req.num_computed_tokens = 0
                     if self.log_stats:
                         preempted_req.record_event(
@@ -535,6 +547,7 @@ class Scheduler(SchedulerInterface):
                 token_budget -= num_new_tokens
                 request.status = RequestStatus.RUNNING
                 request.num_computed_tokens = num_computed_tokens
+                self.policy_trace.on_admit(request, num_computed_tokens)
                 # Count the number of prefix cached tokens.
                 if request.num_cached_tokens < 0:
                     request.num_cached_tokens = num_computed_tokens
@@ -632,6 +645,19 @@ class Scheduler(SchedulerInterface):
             batch = KVEventBatch(ts=time.time(), events=events)
             self.kv_event_publisher.publish(batch)
 
+        self.policy_trace.on_step_end(
+            t_start=sched_t_start,
+            scheduled=num_scheduled_tokens,
+            requests=self.requests,
+            running=self.running,
+            n_waiting=len(self.waiting),
+            n_paused=sum(1 for r in self.waiting if r.sched_retained),
+            n_new=len(scheduled_new_reqs),
+            n_resumed=len(scheduled_resumed_reqs),
+            n_forced=len(preempted_reqs),
+            n_voluntary=self._policy_n_voluntary,
+            kv_usage=self.kv_cache_manager.usage,
+        )
         self._update_after_schedule(scheduler_output)
         return scheduler_output
 
@@ -925,6 +951,7 @@ class Scheduler(SchedulerInterface):
 
             # Check for stop and update request status.
             if new_token_ids:
+                self.policy_trace.on_tokens(request)
                 new_token_ids, stopped = self._update_request_with_output(
                     request, new_token_ids)
 
@@ -1100,6 +1127,7 @@ class Scheduler(SchedulerInterface):
         return len(self.running), len(self.waiting)
 
     def add_request(self, request: Request) -> None:
+        self.policy_trace.on_add(request)
         self.waiting.add_request(request)
         self.requests[request.request_id] = request
         if self.log_stats:
@@ -1152,6 +1180,7 @@ class Scheduler(SchedulerInterface):
     def _free_request(self, request: Request) -> Optional[dict[str, Any]]:
         assert request.is_finished()
 
+        self.sched_on_finish(request)
         delay_free_blocks, kv_xfer_params = self._connector_finished(request)
         self.encoder_cache_manager.free(request)
         request_id = request.request_id
@@ -1211,7 +1240,11 @@ class Scheduler(SchedulerInterface):
             num_accepted_tokens=num_accepted_tokens)
         return spec_decoding_stats
 
+    def sched_on_finish(self, request: Request) -> None:
+        self.policy_trace.on_finish(request)
+
     def shutdown(self) -> None:
+        self.policy_trace.close()
         if self.kv_event_publisher:
             self.kv_event_publisher.shutdown()
         if self.connector is not None:
