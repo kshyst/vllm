@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from run_one import SERVER_DEFAULTS, run  # noqa: E402
 
 WL = "runs/workloads"
-POLICIES = ["fcfs", "sjf", "srpt", "ema_sjf", "rr", "mlfq"]
+POLICIES = ["fcfs", "sjf", "srpt", "ema_sjf", "rr", "mlfq", "sjmlfq"]
 STRESS = ["convoy", "thrash", "starve"]
 
 
@@ -93,8 +93,11 @@ def main():
     ap.add_argument("--policies", nargs="+", default=POLICIES)
     ap.add_argument("--stress", nargs="+", default=STRESS)
     ap.add_argument("--rate-scales", nargs="+", type=float,
-                    default=[2.0, 1.0, 0.5],
-                    help="time scales for low / mid / near-saturation")
+                    default=[3.0, 2.0, 1.5],
+                    help="time scales for low / mid / near-saturation "
+                    "(calibrated 2026-12-18: FCFS capacity ~1.5 req/s on "
+                    "traceA_300 = 2.04 req/s at scale 1, so 3/2/1.5 give "
+                    "~45/68/91%% load)")
     ap.add_argument("--calib-scales", nargs="+", type=float,
                     default=[4.0, 2.0, 1.0, 0.5, 0.25])
     ap.add_argument("--quantum", type=int, default=32)
@@ -107,12 +110,16 @@ def main():
     a = ap.parse_args()
     srv = {k: getattr(a, k) for k in SERVER_DEFAULTS}
 
+    # Repetition-major order: a complete first repetition of every
+    # experiment finishes before any second repetition starts.
     todo = []
-    for exp in a.experiments:
-        reps = 1 if exp in ("calibrate", "correct") else a.reps
-        for r in plan(exp, a):
-            wname = os.path.basename(r["workload"]).removesuffix(".jsonl")
-            for k in range(reps):
+    for k in range(a.reps):
+        for exp in a.experiments:
+            if k > 0 and exp in ("calibrate", "correct"):
+                continue
+            for r in plan(exp, a):
+                wname = os.path.basename(
+                    r["workload"]).removesuffix(".jsonl")
                 out = os.path.join(a.root, exp, wname, r["label"],
                                    f"s{r['scale']:g}", f"rep{k}")
                 todo.append((out, r))
