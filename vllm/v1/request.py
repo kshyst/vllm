@@ -112,6 +112,24 @@ class Request:
         # indicates that the output is corrupted
         self.num_nans_in_logits = 0
 
+        # Scheduling-policy state and statistics.
+        self.sched_level = 0  # MLFQ level (0 = highest priority)
+        self.sched_queue_key = 0.0  # key used by keyed waiting queues
+        self.sched_slice_tokens = 0  # decode tokens since last dispatch
+        self.sched_retained = False  # paused with KV blocks kept
+        self.sched_n_preempt_forced = 0
+        self.sched_n_preempt_voluntary = 0
+        self.sched_prev_computed = 0  # computed tokens lost at last preempt
+        self.sched_recomputed_tokens = 0
+        self.sched_resume_hit_tokens = 0
+        self.sched_first_sched = None  # monotonic time of first scheduling
+        self.sched_first_token = None  # monotonic time of first output token
+        self.sched_state_since = None  # monotonic time of last state change
+        self.sched_queue_wait_s = 0.0
+        self.sched_paused_s = 0.0  # retained-paused, holding KV
+        self.sched_running_s = 0.0  # steps where it got >= 1 token
+        self.sched_stalled_s = 0.0  # in running but got no tokens
+
         self.block_hashes: list[BlockHash] = []
         self.get_hash_new_full_blocks: Optional[Callable[
             [], list[BlockHash]]] = None

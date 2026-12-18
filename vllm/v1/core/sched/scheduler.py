@@ -23,8 +23,9 @@ from vllm.v1.core.kv_cache_manager import KVCacheBlocks, KVCacheManager
 from vllm.v1.core.sched.interface import SchedulerInterface
 from vllm.v1.core.sched.output import (CachedRequestData, NewRequestData,
                                        SchedulerOutput)
-from vllm.v1.core.sched.request_queue import (SchedulingPolicy,
-                                              create_request_queue)
+from vllm.v1.core.sched.policy_config import PolicyConfig
+from vllm.v1.core.sched.policy_engine import PolicyEngine
+from vllm.v1.core.sched.request_queue import SchedulingPolicy
 from vllm.v1.core.sched.utils import check_stop, remove_all
 from vllm.v1.engine import (EngineCoreEventType, EngineCoreOutput,
                             EngineCoreOutputs)
@@ -119,8 +120,15 @@ class Scheduler(SchedulerInterface):
         else:
             raise ValueError(
                 f"Unknown scheduling policy: {self.scheduler_config.policy}")
+        # Policy switch (env vars, defaults = stock vLLM).
+        self.policy_cfg = PolicyConfig.from_env()
+        if not self.policy_cfg.is_default and self.policy != SchedulingPolicy.FCFS:
+            raise ValueError("VLLM_SCHED_* policies need --scheduling-policy "
+                             "fcfs (the default)")
+        self.policy_engine = PolicyEngine(self.policy_cfg, self.policy)
+        logger.info("policy-extended scheduler config: %s", self.policy_cfg)
         # Priority queues for requests.
-        self.waiting = create_request_queue(self.policy)
+        self.waiting = self.policy_engine.new_queue()
         self.running: list[Request] = []
 
         # The request IDs that are finished in between the previous and the
@@ -327,7 +335,7 @@ class Scheduler(SchedulerInterface):
 
         # Use a temporary RequestQueue to collect requests that need to be
         # skipped and put back at the head of the waiting queue later
-        skipped_waiting_requests = create_request_queue(self.policy)
+        skipped_waiting_requests = self.policy_engine.new_queue()
 
         # Next, schedule the WAITING requests.
         if not preempted_reqs:
